@@ -1,5 +1,5 @@
 import {BASE,links,metadata,advance,argentinaDay,rssDocument,xml,canonical} from "./catalog.mjs";
-const END="2016-11-15", BATCH=12;
+const END="2016-11-15", BATCH=2;
 const json=(obj,status=200)=>Response.json(obj,{status,headers:{"cache-control":"no-store"}});
 const text=(body,status=200)=>new Response(body,{status,headers:{"content-type":"text/plain; charset=utf-8","cache-control":"no-store"}});
 const get=async(db,key)=>(await db.prepare("SELECT value FROM config WHERE key=?").bind(key).first())?.value||"";
@@ -10,12 +10,12 @@ function authorized(request,env){
 }
 async function exclusive(db,work){
   const now=Date.now();
-  const r=await db.prepare("UPDATE config SET value=? WHERE key='lock_until' AND CAST(value AS INTEGER)<?").bind(String(now+600000),now).run();
+  const r=await db.prepare("UPDATE config SET value=? WHERE key='lock_until' AND CAST(value AS INTEGER)<?").bind(String(now+90000),now).run();
   if(!r.meta.changes)return {busy:true};
   try{return await work();}finally{await set(db,"lock_until",0);}
 }
 async function fetchPage(url){
-  const r=await fetch(url,{redirect:"follow",headers:{"User-Agent":"ArchivoFeinmann/1.0 (historical metadata catalog)","Accept":"text/html"},signal:AbortSignal.timeout(15000)});
+  const r=await fetch(url,{redirect:"follow",headers:{"User-Agent":"ArchivoFeinmann/1.0 (historical metadata catalog)","Accept":"text/html"},signal:AbortSignal.timeout(10000)});
   if(new URL(r.url).hostname!=="www.pagina12.com.ar"&&new URL(r.url).hostname!=="pagina12.com.ar")throw new Error("Redirección fuera del dominio");
   if([401,403,429].includes(r.status))throw new Error("BLOCK:"+r.status);
   if([404,410].includes(r.status))return null;
@@ -51,7 +51,7 @@ async function processIndex(db,key){
   try{
     const html=await fetchPage(url);
     let found=html?links(html,url,!modern):[];
-    if(modern){
+    if(modern&&!found.length){
       const alternate=BASE+"/autores/jose-pablo-feinmann/"+cursor+"/";
       const extra=await fetchPage(alternate);
       if(extra)found=[...new Set([...found,...links(extra,alternate,false)])];
@@ -75,15 +75,21 @@ async function processIndex(db,key){
 }
 async function scan(db){
   const summary={examined:0,verified:0,review:0,errors:0,indexed:0};
+  const started=Date.now();
+  await set(db,"last_scan_started",new Date(started).toISOString());
+  const turn=Number(await get(db,"scan_turn")||0)%2;
   for(let i=0;i<BATCH;i++){
+    if(i>0&&Date.now()-started>15000)break;
+    const phase=(turn+i)%2;
     const job=await db.prepare("SELECT * FROM jobs WHERE status='pending' AND kind='article' ORDER BY created,url LIMIT 1").first();
     try{
-      if(job&&(i%3!==0)){
+      if(job&&phase===1){
         const result=await processArticle(db,job);summary.examined++;if(result==="done")summary.verified++;if(result==="review")summary.review++;
       }else{
-        const keys=i%6===0?["author_page","sunday","daily"]:["sunday","author_page","daily"];
+        const prefer=await get(db,"index_preference");
+        const keys=prefer==="sunday"?["sunday","author_page","daily"]:["author_page","sunday","daily"];
         let key=null;for(const k of keys){if(await get(db,k)!=="done"){key=k;break;}}
-        if(key){const result=await processIndex(db,key);if(result==="indexed")summary.indexed++;if(result==="error")summary.errors++;}
+        if(key){await set(db,"index_preference",key==="author_page"?"sunday":"author_page");const result=await processIndex(db,key);if(result==="indexed")summary.indexed++;if(result==="error")summary.errors++;}
         else if(job){const result=await processArticle(db,job);summary.examined++;if(result==="done")summary.verified++;if(result==="review")summary.review++;}
         else{await set(db,"import",0);break;}
       }
@@ -93,6 +99,8 @@ async function scan(db){
       summary.errors++;
     }
   }
+  await set(db,"scan_turn",1-turn);
+  await set(db,"last_scan_result",JSON.stringify(summary));
   await set(db,"last_scan",new Date().toISOString());
   return summary;
 }
@@ -106,7 +114,7 @@ async function status(db){
   const results=await db.batch([
     db.prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN length(trim(coalesce(body,'')))>0 THEN 1 ELSE 0 END) AS ready FROM entries"),
     db.prepare("SELECT kind,status,COUNT(*) AS total FROM jobs GROUP BY kind,status ORDER BY kind,status"),
-    db.prepare("SELECT key,value FROM config WHERE key!='lock_until'"),
+    db.prepare("SELECT key,value FROM config"),
     db.prepare("SELECT COUNT(*) AS total FROM releases")
   ]);
   return {catalog:results[0].results[0],jobs:results[1].results,config:Object.fromEntries(results[2].results.map(r=>[r.key,r.value])),published:results[3].results[0].total};
@@ -126,7 +134,7 @@ export default{
         const entry=await get(db,"release")==="1"?await db.prepare("SELECT e.*,r.released_at FROM releases r JOIN entries e ON e.url=r.url WHERE r.day=?").bind(argentinaDay()).first():null;
         return new Response(rssDocument(entry,u.origin),{headers:{"content-type":"application/rss+xml; charset=utf-8","cache-control":"public,max-age=60"}});
       }
-      if(path==="/health")return json({ok:true,service:"archivo-feinmann",version:"0.1.0"});
+      if(path==="/health")return json({ok:true,service:"archivo-feinmann",version:"0.1.1"});
       if(!env.ADMIN_PASSWORD)return text("Configurá ADMIN_PASSWORD como secreto del Worker.",503);
       if(!authorized(request,env))return new Response("Acceso restringido",{status:401,headers:{"WWW-Authenticate":'Basic realm="Archivo Feinmann"',"cache-control":"no-store"}});
       if(request.method==="GET"){
