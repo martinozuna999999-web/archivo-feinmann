@@ -50,7 +50,12 @@ async function processIndex(db,key){
   const next=modern?String(Number(cursor)+1):advance(cursor,key==="sunday"?7:1);
   try{
     const html=await fetchPage(url);
-    const found=html?links(html,url,!modern):[];
+    let found=html?links(html,url,!modern):[];
+    if(modern){
+      const alternate=BASE+"/autores/jose-pablo-feinmann/"+cursor+"/";
+      const extra=await fetchPage(alternate);
+      if(extra)found=[...new Set([...found,...links(extra,alternate,false)])];
+    }
     const added=await enqueue(db,found);
     await db.prepare("INSERT OR REPLACE INTO jobs(url,kind,status,detail) VALUES(?,?,?,?)").bind(url,key,html?"done":"missing","Candidatos: "+found.length+"; nuevos: "+added).run();
     if(modern){
