@@ -45,9 +45,9 @@ async function processIndex(db,key){
   if(cursor==="done")return "finished";
   const modern=key==="author_page";
   if(!modern&&cursor>END){await set(db,key,"done");return "finished";}
-  if(key==="daily"&&new Date(cursor+"T00:00:00Z").getUTCDay()===0){await set(db,key,advance(cursor,1));return "skip";}
+  if(key==="daily"&&cursor>="2002-01-01"&&[0,6].includes(new Date(cursor+"T00:00:00Z").getUTCDay())){await set(db,key,advance(cursor,1));return "skip";}
   const url=modern?BASE+"/autores/jose-pablo-feinmann/?page="+cursor:BASE+"/diario/contratapa/index-"+cursor+".html";
-  const next=modern?String(Number(cursor)+1):advance(cursor,key==="sunday"?7:1);
+  const next=modern?String(Number(cursor)+1):advance(cursor,["sunday","saturday"].includes(key)?7:1);
   try{
     const html=await fetchPage(url);
     let found=html?links(html,url,!modern):[];
@@ -78,6 +78,18 @@ async function scan(db){
   const started=Date.now();
   await set(db,"last_scan_started",new Date(started).toISOString());
   await db.prepare("UPDATE jobs SET status='pending',tries=0,detail=NULL WHERE kind='article' AND status='review' AND detail='fecha no confirmada'").run();
+  if(await get(db,"priority_v013")!=="1"){
+    const sunday=await get(db,"sunday");
+    if(sunday!=="done"&&sunday<"2002-01-06")await set(db,"sunday","2002-01-06");
+    await set(db,"saturday","2002-01-05");
+    await enqueue(db,[
+      BASE+"/diario/contratapa/13-8160-2002-07-27.html",
+      BASE+"/diario/contratapa/13-20201-2003-05-17.html",
+      BASE+"/diario/contratapa/13-102757-2008-04-20.html",
+      BASE+"/diario/contratapa/13-157694-2010-11-28.html"
+    ]);
+    await set(db,"priority_v013",1);
+  }
   const turn=Number(await get(db,"scan_turn")||0)%2;
   for(let i=0;i<BATCH;i++){
     if(i>0&&Date.now()-started>15000)break;
@@ -88,9 +100,11 @@ async function scan(db){
         const result=await processArticle(db,job);summary.examined++;if(result==="done")summary.verified++;if(result==="review")summary.review++;
       }else{
         const prefer=await get(db,"index_preference");
-        const keys=prefer==="sunday"?["sunday","author_page","daily"]:["author_page","sunday","daily"];
+        const order=["author_page","sunday","saturday"];
+        const pos=Math.max(0,order.indexOf(prefer));
+        const keys=[...order.slice(pos),...order.slice(0,pos),"daily"];
         let key=null;for(const k of keys){if(await get(db,k)!=="done"){key=k;break;}}
-        if(key){await set(db,"index_preference",key==="author_page"?"sunday":"author_page");const result=await processIndex(db,key);if(result==="indexed")summary.indexed++;if(result==="error")summary.errors++;}
+        if(key){await set(db,"index_preference",order[(order.indexOf(key)+1)%order.length]);const result=await processIndex(db,key);if(result==="indexed")summary.indexed++;if(result==="error")summary.errors++;}
         else if(job){const result=await processArticle(db,job);summary.examined++;if(result==="done")summary.verified++;if(result==="review")summary.review++;}
         else{await set(db,"import",0);break;}
       }
@@ -125,7 +139,7 @@ async function panel(db){
   const rows=(await db.prepare("SELECT title,original_date,url FROM entries ORDER BY original_date DESC LIMIT 30").all()).results;
   const errors=(await db.prepare("SELECT url,status,detail FROM jobs WHERE status IN ('error','review') ORDER BY created DESC LIMIT 20").all()).results;
   const button=(path,label)=>'<form method="post" action="/admin/'+path+'"><button>'+label+'</button></form>';
-  return new Response('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Archivo Feinmann</title><style>body{font:16px system-ui;background:#f6f5f0;color:#18232c;max-width:960px;margin:32px auto;padding:16px}h1{font-family:Georgia,serif;font-size:38px}section{background:white;border:1px solid #ddd;padding:20px;border-radius:12px;margin:18px 0}button{background:#183853;color:white;padding:12px 16px;border:0;border-radius:7px;cursor:pointer}form{display:inline-block;margin:4px}li{margin:9px 0}a{color:#245a84}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>Archivo Feinmann</h1><p>Catálogo histórico independiente · Página/12</p><section><h2>'+s.catalog.total+' contratapas verificadas</h2><p>Textos incorporados: '+(s.catalog.ready||0)+' · Distribuidas: '+s.published+'</p><p>Importación: '+(s.config.import==="1"?"activa":"pausada")+' · RSS: '+(s.config.release==="1"?"activo":"pausado")+'</p>'+button("start","Iniciar importación")+button("scan","Procesar lote")+button("pause","Pausar")+button("retry","Reintentar errores")+button("release-on","Habilitar RSS")+button("release-off","Pausar RSS")+'<p><a href="/rss/feinmann.xml">RSS</a> · <a href="/admin/catalog">Catálogo JSON</a> · <a href="/admin/status">Estado JSON</a></p><pre>'+xml(JSON.stringify({progreso:s.config,trabajos:s.jobs},null,2))+'</pre></section><section><h2>Últimos registros del catálogo</h2><ul>'+rows.map(r=>'<li><a href="'+xml(r.url)+'">'+xml(r.title)+'</a> — '+xml(r.original_date)+'</li>').join("")+'</ul></section><section><h2>Revisión y errores</h2><ul>'+errors.map(r=>'<li>'+xml(r.status)+' — <a href="'+xml(r.url)+'">'+xml(r.url)+'</a><br>'+xml(r.detail)+'</li>').join("")+'</ul></section></html>',{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"}});
+  return new Response('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Archivo Feinmann</title><style>body{font:16px system-ui;background:#f6f5f0;color:#18232c;max-width:960px;margin:32px auto;padding:16px}h1{font-family:Georgia,serif;font-size:38px}section{background:white;border:1px solid #ddd;padding:20px;border-radius:12px;margin:18px 0}button{background:#183853;color:white;padding:12px 16px;border:0;border-radius:7px;cursor:pointer}form{display:inline-block;margin:4px}li{margin:9px 0}a{color:#245a84}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>Archivo Feinmann</h1><p>Catálogo histórico independiente · Página/12</p><section><h2>'+s.catalog.total+' contratapas verificadas</h2><p>Textos incorporados: '+(s.catalog.ready||0)+' · Distribuidas: '+s.published+'</p><p>Importación: '+(s.config.import==="1"?"activa":"pausada")+' · RSS: '+(s.config.release==="1"?"activo":"pausado")+'</p>'+button("start","Iniciar importación")+button("scan","Procesar lote")+button("pause","Pausar")+button("retry","Reintentar errores")+button("release-on","Habilitar RSS")+button("release-off","Pausar RSS")+'<details><summary>Importar textos de un archivo propio</summary><form method="post" action="/admin/bodies"><p>JSON: lista de objetos con url y body (hasta 50 por lote).</p><textarea name="data" rows="8" cols="45" required></textarea><br><button>Importar textos</button></form></details><p><a href="/rss/feinmann.xml">RSS</a> · <a href="/admin/catalog">Catálogo JSON</a> · <a href="/admin/status">Estado JSON</a></p><pre>'+xml(JSON.stringify({progreso:s.config,trabajos:s.jobs},null,2))+'</pre></section><section><h2>Últimos registros del catálogo</h2><ul>'+rows.map(r=>'<li><a href="'+xml(r.url)+'">'+xml(r.title)+'</a> — '+xml(r.original_date)+'</li>').join("")+'</ul></section><section><h2>Revisión y errores</h2><ul>'+errors.map(r=>'<li>'+xml(r.status)+' — <a href="'+xml(r.url)+'">'+xml(r.url)+'</a><br>'+xml(r.detail)+'</li>').join("")+'</ul></section></html>',{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"}});
 }
 export default{
   async fetch(request,env){
@@ -135,7 +149,7 @@ export default{
         const entry=await get(db,"release")==="1"?await db.prepare("SELECT e.*,r.released_at FROM releases r JOIN entries e ON e.url=r.url WHERE r.day=?").bind(argentinaDay()).first():null;
         return new Response(rssDocument(entry,u.origin),{headers:{"content-type":"application/rss+xml; charset=utf-8","cache-control":"public,max-age=60"}});
       }
-      if(path==="/health")return json({ok:true,service:"archivo-feinmann",version:"0.1.2"});
+      if(path==="/health")return json({ok:true,service:"archivo-feinmann",version:"0.1.3"});
       if(!env.ADMIN_PASSWORD)return text("Configurá ADMIN_PASSWORD como secreto del Worker.",503);
       if(!authorized(request,env))return new Response("Acceso restringido",{status:401,headers:{"WWW-Authenticate":'Basic realm="Archivo Feinmann"',"cache-control":"no-store"}});
       if(request.method==="GET"){
@@ -156,6 +170,20 @@ export default{
         if(!url||body.length<50||body.length>150000)return json({error:"URL o texto inválido"},400);
         const r=await db.prepare("UPDATE entries SET body=? WHERE url=?").bind(body,url).run();
         return json({updated:r.meta.changes});
+      }
+      if(path==="/admin/bodies"){
+        const data=request.headers.get("Content-Type")?.includes("application/json")?await request.json():JSON.parse(String((await request.formData()).get("data")||"[]"));
+        const items=Array.isArray(data)?data:data.entries;
+        if(!Array.isArray(items)||items.length<1||items.length>50)return json({error:"Se requieren entre 1 y 50 registros con url y body."},400);
+        const valid=[],invalid=[],seen=new Set();
+        for(const [i,item] of items.entries()){
+          const url=canonical(item?.url),body=typeof item?.body==="string"?item.body.trim():"";
+          if(!url||body.length<50||body.length>150000||seen.has(url)){invalid.push(i+1);continue;}
+          seen.add(url);valid.push({url,body});
+        }
+        if(invalid.length)return json({error:"Registros inválidos o duplicados",positions:invalid},400);
+        const results=await db.batch(valid.map(x=>db.prepare("UPDATE entries SET body=? WHERE url=?").bind(x.body,x.url)));
+        return json({updated:results.reduce((n,x)=>n+Number(x.meta.changes||0),0),notFound:valid.filter((_,i)=>!results[i].meta.changes).map(x=>x.url)});
       }
       const result=await exclusive(db,async()=>{
         switch(path){
