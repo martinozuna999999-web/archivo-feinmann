@@ -1,0 +1,14 @@
+{
+  "name": "archivo-feinmann",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "migrate": "wrangler d1 migrations apply archivo-feinmann --remote",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
