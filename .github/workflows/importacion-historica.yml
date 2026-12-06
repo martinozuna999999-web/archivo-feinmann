@@ -1,0 +1,41 @@
+name: Importación histórica única
+on:
+  workflow_dispatch:
+    inputs:
+      start_year:
+        description: Año inicial
+        default: '1997'
+        required: true
+        type: string
+      end_year:
+        description: Año final
+        default: '2021'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: archivo-feinmann-relevamiento
+  cancel-in-progress: false
+jobs:
+  catalogo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 310
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Buscar y verificar contratapas
+        env:
+          START_YEAR: ${{ inputs.start_year }}
+          END_YEAR: ${{ inputs.end_year }}
+        run: node scripts/relevar.mjs
+      - name: Descargar catálogo en ZIP
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: archivo-feinmann
+          path: salida/
+          if-no-files-found: error
+          retention-days: 30
