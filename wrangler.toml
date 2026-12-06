@@ -1,0 +1,12 @@
+name = "archivo-feinmann"
+main = "src/worker.mjs"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "archivo-feinmann"
+database_id = "REEMPLAZAR_POR_UUID_D1"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["*/30 * * * *"]
