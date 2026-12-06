@@ -77,6 +77,7 @@ async function scan(db){
   const summary={examined:0,verified:0,review:0,errors:0,indexed:0};
   const started=Date.now();
   await set(db,"last_scan_started",new Date(started).toISOString());
+  await db.prepare("UPDATE jobs SET status='pending',tries=0,detail=NULL WHERE kind='article' AND status='review' AND detail='fecha no confirmada'").run();
   const turn=Number(await get(db,"scan_turn")||0)%2;
   for(let i=0;i<BATCH;i++){
     if(i>0&&Date.now()-started>15000)break;
@@ -134,7 +135,7 @@ export default{
         const entry=await get(db,"release")==="1"?await db.prepare("SELECT e.*,r.released_at FROM releases r JOIN entries e ON e.url=r.url WHERE r.day=?").bind(argentinaDay()).first():null;
         return new Response(rssDocument(entry,u.origin),{headers:{"content-type":"application/rss+xml; charset=utf-8","cache-control":"public,max-age=60"}});
       }
-      if(path==="/health")return json({ok:true,service:"archivo-feinmann",version:"0.1.1"});
+      if(path==="/health")return json({ok:true,service:"archivo-feinmann",version:"0.1.2"});
       if(!env.ADMIN_PASSWORD)return text("Configurá ADMIN_PASSWORD como secreto del Worker.",503);
       if(!authorized(request,env))return new Response("Acceso restringido",{status:401,headers:{"WWW-Authenticate":'Basic realm="Archivo Feinmann"',"cache-control":"no-store"}});
       if(request.method==="GET"){
